@@ -1,13 +1,15 @@
-/** Настроение игрушки: 0 — дуется, 1 — стесняется, 2 — болтает. */
+/** Насколько игрушка оттаяла: 0 — стесняется, 1 — оттаивает, 2 — доверяет. Вниз не идёт никогда. */
 export type Mood = 0 | 1 | 2;
 
 export type ToyId = 'fufu' | 'colonel' | 'tuk' | 'oneear' | 'bul' | 'gear';
 
 /** Карты колоды. Улики — не карты колоды, они лежат отдельно. */
-export type CardId = 'squint' | 'lens' | 'tea' | 'joke' | 'blanket' | 'cookie';
+export type CardId = 'squint' | 'lens' | 'gotcha' | 'tea' | 'joke' | 'blanket' | 'cookie' | 'compliment' | 'whistle' | 'carrot';
 
-export const GIRL_CARDS: readonly CardId[] = ['squint', 'lens'];
-export const MOM_CARDS: readonly CardId[] = ['tea', 'joke', 'blanket', 'cookie'];
+export const GIRL_CARDS: readonly CardId[] = ['squint', 'lens', 'gotcha'];
+/** Карты, которым нужна выбранная тема. */
+export const TOPIC_CARDS: readonly CardId[] = ['squint', 'lens'];
+export const MOM_CARDS: readonly CardId[] = ['tea', 'joke', 'blanket', 'cookie', 'compliment', 'whistle', 'carrot'];
 
 export interface Fact {
   id: string;
@@ -21,13 +23,30 @@ export interface Topic {
   deep: Fact;
   /** В этой теме лежит постоянный секрет игрушки. */
   secret?: boolean;
+  /** Любимая тема: вопрос о ней помогает игрушке оттаять. */
+  favorite?: boolean;
+  /** Как игрушка уходит от ответа, пока не готова рассказать. */
+  dodge?: string;
+  /** Место в вагоне, куда стоит заглянуть после разговора на эту тему. */
+  lead?: string;
+  /** Для темы с секретом: улики, которые не сходятся с простым фактом. Ими игрушку ловят на слове. */
+  caughtBy?: string[];
+}
+
+/** То, о чём игрушка пробалтывается за чаем: куда заглянуть или что любит сосед. */
+export interface Hint {
+  text: string;
+  /** Открывает место для осмотра. */
+  spot?: string;
+  /** Закрепляет на карте нрав другой игрушки. */
+  mark?: { toy: ToyId; card: CardId; kind: 'love' | 'hate' };
 }
 
 export interface ToyInCase {
   toy: ToyId;
   topics: Topic[];
-  /** Сплетня про другого пассажира: выдаётся после удачной шутки. */
-  gossip: string;
+  /** О чём игрушка пробалтывается, по порядку. */
+  hints: Hint[];
 }
 
 export interface Clue {
@@ -41,6 +60,8 @@ export interface Clue {
 export interface Spot {
   id: string;
   title: string;
+  /** Место видно с самого начала. Остальные открываются из разговоров. */
+  open?: boolean;
   clueId?: string;
   /** Что видно, если улики тут нет. */
   emptyText?: string;
@@ -74,18 +95,13 @@ export interface CaseDef {
   variants: Variant[];
 }
 
-/** Нрав игрушки: постоянная реакция на карты. */
+/**
+ * Нрав игрушки: постоянная реакция на карты.
+ * Любимая карта действует вдвойне, нелюбимая просто не срабатывает — никто не обижается.
+ */
 export interface Temper {
   love: Partial<Record<CardId, string>>;
   hate: Partial<Record<CardId, string>>;
-  /** На сколько карта меняет настроение вместо обычного значения. */
-  mood: Partial<Record<CardId, number>>;
-  /** Прищур всегда стоит не меньше этого. */
-  squintMin?: number;
-  /** Печенье сразу поднимает до «болтает». */
-  cookieMax?: boolean;
-  /** Плед не действует. */
-  blanketUseless?: boolean;
 }
 
 export interface TalkState {
@@ -95,25 +111,38 @@ export interface TalkState {
   revealed: Record<string, number>;
   /** Что показала Лупа: есть ли в теме секрет. */
   lensed: Record<string, boolean>;
-  /** Темы, которые оказались больными. */
-  sore: string[];
-  last: CardId | 'clue' | null;
-  blanket: boolean;
-  gossipGiven: boolean;
+  /** Темы, где игрушка ушла от ответа: значит, ей нужно оттаять ещё. */
+  dodged: string[];
+  /** Темы, которые оказались любимыми. */
+  fav: string[];
+  /** Мамины карты, уже сыгранные за этот подход: второй раз за подход не действуют. */
+  used: CardId[];
+  /** Сколько ходов осталось в этом подходе. */
+  left: number;
+  /** За этот подход игрушка уже оттаяла на ступень: больше за одну беседу не выйдет. */
+  warmed: boolean;
+  /** Сколько раз игрушка уже проболталась. */
+  hints: number;
+  /** Игрушку поймали на слове: секрет она расскажет, как только начнёт доверять. */
+  caught: boolean;
 }
 
 export type TalkEvent =
   | { type: 'fact'; fact: Fact; secret: boolean }
   | { type: 'mood'; from: Mood; to: Mood }
-  | { type: 'sulk' }
   | { type: 'lens'; topic: string; hasSecret: boolean }
-  | { type: 'sore'; topic: string }
-  | { type: 'gossip'; text: string }
+  | { type: 'fav'; topic: string }
+  | { type: 'dodge'; topic: string; text: string; need: Mood; catchOnly?: boolean }
+  | { type: 'caught'; topic: string; trusts: boolean }
+  | { type: 'bonus'; text: string }
+  | { type: 'hint'; hint: Hint }
+  | { type: 'lead'; spot: string }
   | { type: 'miss' }
   | { type: 'noeffect'; reason: string }
-  | { type: 'blanket' }
   | { type: 'learn'; card: CardId; kind: 'love' | 'hate'; note: string };
 
 export type Play =
   | { kind: 'card'; card: CardId; topic?: string }
-  | { kind: 'clue'; clue: string; topic: string };
+  | { kind: 'clue'; clue: string; topic: string }
+  /** «А вот и нет!»: слова игрушки и улика, которая с ними не сходится. */
+  | { kind: 'catch'; fact: string; clue: string };

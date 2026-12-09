@@ -282,3 +282,145 @@ select {
     min-height: 0;
   }
 }
+
+/* Подсказка мамы и подсветка цели */
+.tutor {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  background: #fff8dc;
+  border: 2px solid #c9a227;
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin: 12px 0;
+  font-size: 17px;
+}
+
+button.link {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--muted);
+  text-decoration: underline;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.glow {
+  border-color: #c9a227 !important;
+  animation: glow 1.2s ease-in-out infinite;
+}
+
+@keyframes glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(201, 162, 39, 0.7);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(201, 162, 39, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glow {
+    animation: none;
+    box-shadow: 0 0 0 3px rgba(201, 162, 39, 0.6);
+  }
+}
+
+.card.off {
+  opacity: 0.55;
+}
+
+.who {
+  font-weight: 400;
+  font-size: 13px;
+}
+
+.tag {
+  margin-bottom: 4px;
+}
+
+.topic {
+  min-height: 110px;
+}
+
+.log {
+  min-height: 48px;
+}
+
+.log:empty {
+  visibility: hidden;
+}
+
+.hearts {
+  color: var(--bad);
+}
+
+h1 .hearts {
+  font-size: 22px;
+  vertical-align: middle;
+}
+
+/* Введение */
+.intro {
+  max-width: 560px;
+  padding-top: 10vh;
+  text-align: center;
+}
+
+.slide {
+  text-align: center;
+  padding: 20px;
+}
+
+.picture {
+  height: 220px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+}
+
+.bar.center {
+  justify-content: center;
+}
+
+.note.small {
+  font-size: 12px;
+  margin-top: 8px;
+}
+
+.note.small button {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+.moves {
+  margin-left: auto;
+  letter-spacing: 3px;
+  color: var(--accent);
+}
+
+.muted.small {
+  font-size: 13px;
+}
+
+.catch {
+  margin: 12px 0;
+  border-color: var(--text);
+}
+
+.lines {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.lines p {
+  width: 100%;
+}

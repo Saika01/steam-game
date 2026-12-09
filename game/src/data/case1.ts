@@ -1,21 +1,28 @@
 import type { CaseDef, Clue, Spot, ToyInCase, Topic, Variant } from '../engine/types';
 
+const lead = (t: Topic, spot: string): Topic => ({ ...t, lead: spot });
+/** Тема с секретом и улики, которыми игрушку ловят на слове. */
+const caught = (t: Topic, ...clueIds: string[]): Topic => ({ ...t, caughtBy: clueIds });
+
 /**
  * Дело 1. Пропавший пирог.
  * Вариант А: Тук не удержался и съел. Вариант Б: Полковник в тоннеле испугался,
  * сел на коробку и спрятал раздавленный пирог.
+ * У каждой игрушки есть любимая тема и тема с секретом.
  * Секреты игрушек одни и те же в обоих вариантах; меняется только то, чей секрет привёл к происшествию.
  */
 
 type V = 'A' | 'B';
 
-function topic(toy: string, id: string, title: string, simple: string, deep: string, secret = false): Topic {
+function topic(toy: string, id: string, title: string, simple: string, deep: string, kind?: 'secret' | 'fav', dodge?: string): Topic {
   return {
     id,
     title,
     simple: { id: `${toy}.${id}.s`, text: simple },
     deep: { id: `${toy}.${id}.d`, text: deep },
-    ...(secret ? { secret: true } : {}),
+    ...(kind === 'secret' ? { secret: true } : {}),
+    ...(kind === 'fav' ? { favorite: true } : {}),
+    ...(dodge ? { dodge } : {}),
   };
 }
 
@@ -23,10 +30,17 @@ function toys(v: V): ToyInCase[] {
   return [
     {
       toy: 'fufu',
-      gossip: 'Заяц всю дорогу прячет лапы в карманы. Что у него там?',
+      hints: [
+        { text: 'Заяц всю дорогу прячет лапы в карманы. Что у него там?', spot: 'oneear-seat' },
+        { text: 'Полковник без крепкого чая и слова не скажет.', mark: { toy: 'colonel', card: 'tea', kind: 'love' } },
+        { text: 'Медведь всю дорогу ёрзает на своём месте.', spot: 'colonel-seat' },
+      ],
       topics: [
-        topic('fufu', 'pie', 'Пирог', 'Яблочный. Для ярмарки. Лучший в вагоне.', 'Я отошла к зеркалу. Всего на минутку!'),
-        topic('fufu', 'scarf', 'Шарф', 'Шарф как шарф. Не трогайте.', 'Он не мой. Я одолжила и… забыла вернуть.', true),
+        topic('fufu', 'pie', 'Пирог', 'Яблочный. Для ярмарки. Лучший в вагоне.', 'Я отошла к зеркалу. Всего на минутку!', 'fav'),
+        caught(lead(
+          topic('fufu', 'scarf', 'Шарф', 'Шарф как шарф. Не трогайте.', 'Он не мой. Я одолжила и… забыла вернуть.', 'secret', 'Шарф? Какой шарф? Ах, смотрите, яблони!'),
+          'fufu-seat',
+        ), 'thread'),
         topic(
           'fufu',
           'neighbours',
@@ -40,15 +54,26 @@ function toys(v: V): ToyInCase[] {
     },
     {
       toy: 'colonel',
-      gossip: 'Лиса с этим шарфом носится, будто он золотой. А сама его прячет.',
+      hints: [
+        { text: 'Лиса с этим шарфом носится, будто он золотой. А сама его прячет.', spot: 'fufu-seat' },
+        { text: 'Под столиком у дятла непорядок. Проверьте.', spot: 'tuk-table' },
+        { text: 'Лиса обожает, когда шутят. Хохочет на весь вагон.', mark: { toy: 'fufu', card: 'joke', kind: 'love' } },
+      ],
       topics: [
-        topic('colonel', 'tunnel', 'Тоннель', 'Тоннель как тоннель. Проехали — и ладно.', 'Там темно. А я… не люблю, когда темно.', true),
+        caught(
+          lead(
+            topic('colonel', 'tunnel', 'Тоннель', 'Темноты не боюсь. Тоннель как тоннель.', 'Там темно. А я… не люблю, когда темно.', 'secret', 'Кхм. Тоннель. Да. А вы пробовали здешний чай?'),
+            'colonel-under',
+          ),
+          'torch',
+        ),
         topic(
           'colonel',
           'order',
           'Порядок',
           'В вагоне должен быть порядок.',
           v === 'A' ? 'Под столиком у дятла крошки. Безобразие!' : 'Коробки надо ставить на полку, а не на сиденье!',
+          'fav',
         ),
         topic(
           'colonel',
@@ -61,15 +86,23 @@ function toys(v: V): ToyInCase[] {
     },
     {
       toy: 'tuk',
-      gossip: 'Полковник перед тоннелем достал фонарик. Зачем ему фонарик днём?',
+      hints: [
+        { text: 'Полковник перед тоннелем что-то прятал под сиденье.', spot: 'colonel-under' },
+        { text: 'Заяц кутается в плед и сразу добреет.', mark: { toy: 'oneear', card: 'blanket', kind: 'love' } },
+        { text: 'Полковник шуток не понимает. Совсем.', mark: { toy: 'colonel', card: 'joke', kind: 'hate' } },
+      ],
       topics: [
-        topic('tuk', 'sweets', 'Сладкое', 'Я не голодный! Совсем! Ни капельки!', 'Ладно. Я всегда голодный. И таскаю печенье.', true),
+        caught(
+          topic('tuk', 'sweets', 'Сладкое', 'Я не голодный! Совсем! Ни капельки!', 'Ладно. Я всегда голодный. И таскаю печенье.', 'secret', 'Тук-тук. Кто там? Никого. Я занят.'),
+          v === 'A' ? 'crumbs' : 'wrappers',
+        ),
         topic(
           'tuk',
           'knock',
           'Стук',
           'Я стучу, когда волнуюсь. Тук. Тук-тук.',
           v === 'A' ? 'По коробке стучал. Чуть-чуть. Она сама открылась!' : 'В тоннеле что-то хрустнуло. Это не я!',
+          'fav',
         ),
         topic(
           'tuk',
@@ -82,15 +115,23 @@ function toys(v: V): ToyInCase[] {
     },
     {
       toy: 'oneear',
-      gossip: 'Дятел шуршит фантиками под столом. Я слышал.',
+      hints: [
+        { text: 'Дятел шуршит чем-то под столом. Я слышал.', spot: 'tuk-table' },
+        { text: 'Медведь у себя на месте что-то прячет.', spot: 'colonel-seat' },
+        { text: 'Лиса на вопросы не отвечает, пока её не развеселишь.', mark: { toy: 'fufu', card: 'squint', kind: 'hate' } },
+      ],
       topics: [
-        topic('oneear', 'ticket', 'Билет', 'Билет? Он где-то был. Точно был.', 'Я его потерял. Только не говорите проводнице.', true),
+        caught(lead(
+          topic('oneear', 'ticket', 'Билет', 'Билет? Он где-то был. Точно был.', 'Я его потерял. Только не говорите проводнице.', 'secret', 'Билет… Ой, у меня ухо зачесалось.'),
+          'oneear-seat',
+        ), 'pocket'),
         topic(
           'oneear',
           'window',
           'Окно',
           'Я смотрел на яблони. Они красивые.',
           v === 'A' ? 'Слышал стук. Тук-тук-тук, по картону.' : 'В тоннеле кто-то тяжело сел рядом. И охнул.',
+          'fav',
         ),
         topic('oneear', 'pie', 'Пирог', 'Я не люблю яблоки.', 'Я вообще морковный.'),
       ],
@@ -99,6 +140,12 @@ function toys(v: V): ToyInCase[] {
 }
 
 const sharedClues: Clue[] = [
+  {
+    id: 'torch',
+    title: 'Фонарик',
+    text: 'У медведя под сиденьем фонарик. Включённый. Днём.',
+    fits: [{ toy: 'colonel', topic: 'tunnel' }],
+  },
   {
     id: 'pocket',
     title: 'Пустой кармашек',
@@ -180,12 +227,15 @@ function clues(v: V): Clue[] {
 
 function spots(v: V): Spot[] {
   return [
-    { id: 'box', title: 'Коробка от пирога', clueId: v === 'A' ? 'pecked' : 'squashed' },
+    { id: 'box', title: 'Коробка от пирога', open: true, clueId: v === 'A' ? 'pecked' : 'squashed' },
     { id: 'tuk-table', title: 'Под столиком дятла', clueId: v === 'A' ? 'crumbs' : 'wrappers' },
-    { id: 'colonel-seat', title: 'Место медведя', clueId: v === 'A' ? 'torch' : 'jam' },
+    v === 'A'
+      ? { id: 'colonel-seat', title: 'Место медведя', emptyText: 'Чисто. Ни крошки. Образцовый порядок.' }
+      : { id: 'colonel-seat', title: 'Место медведя', clueId: 'jam' },
+    { id: 'colonel-under', title: 'Под сиденьем медведя', clueId: 'torch' },
     { id: 'oneear-seat', title: 'Место зайца', clueId: 'pocket' },
     { id: 'fufu-seat', title: 'Место лисы', clueId: 'thread' },
-    { id: 'window', title: 'Окно', emptyText: 'За окном яблони. Очень похожи на обои.' },
+    { id: 'window', title: 'Окно', open: true, emptyText: 'За окном яблони. Очень похожи на обои.' },
   ];
 }
 
@@ -220,6 +270,6 @@ export const CASE1: CaseDef = {
   intro: 'Мадам Фуфу везла пирог на ярмарку. К полудню коробка пуста. Сыщик берётся за дело.',
   victim: 'fufu',
   echo: 'А на кухне кто-то уже отрезал кусок пирога. До ужина.',
-  startDeck: ['squint', 'squint', 'squint', 'lens', 'tea', 'tea', 'tea', 'joke'],
+  startDeck: ['squint', 'squint', 'lens', 'gotcha', 'gotcha', 'gotcha', 'tea', 'tea', 'joke', 'blanket'],
   variants: [variantA, variantB],
 };

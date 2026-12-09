@@ -1,12 +1,13 @@
 import type { CardId, CaseDef, Fact, TalkEvent, TalkState, Temper, ToyId, Variant } from './types';
-import { type DeckState, discardFromHand, newDeck } from './deck';
-import { makeRng } from './rng';
-import { momHelps, newTalk, playTalk, whyNot } from './talk';
+import { makeRng, shuffle } from './rng';
+import { newTalk, newVisit, playTalk, VISIT_MOVES, whyNot } from './talk';
 
-export const TRUST_START = 2;
+/** Сердечки только прибавляются: одно за то, что игрушка стала доверять, одно — за то, что поделилась секретом. */
+export const TRUST_START = 1;
 export const TRUST_MAX = 3;
 /** Сколько сердечек нужно, чтобы игрушка оставила подарок. */
 export const GIFT_TRUST = 2;
+export const HAND_SIZE = VISIT_MOVES;
 
 export interface CaseState {
   caseId: string;
@@ -16,22 +17,21 @@ export interface CaseState {
   rolls: number;
   found: string[];
   visited: string[];
+  /** Места, куда уже можно заглянуть: остальные открываются из разговоров. */
+  spotsOpen: string[];
   talks: Partial<Record<ToyId, TalkState>>;
   trust: Partial<Record<ToyId, number>>;
-  /** Игрушки, которые уже дали сердечко за разговор, законченный на «болтает». */
-  chattyBonus: ToyId[];
-  deck: DeckState;
+  /** Вся колода дела. На каждый подход из неё сдаётся новая рука. */
+  deck: CardId[];
+  hand: CardId[];
+  /** Игрушка, с которой только что наговорились: к ней можно вернуться, заглянув сначала к кому-то ещё. */
+  resting: ToyId | null;
   wrong: ToyId[];
   solved: null | { brilliant: boolean; tries: number };
 }
 
 export function getVariant(def: CaseDef, id: 'A' | 'B'): Variant {
   return def.variants.find((v) => v.id === id)!;
-}
-
-function rngFor(state: Pick<CaseState, 'seed' | 'rolls'>) {
-  const rng = makeRng(state.seed + state.rolls * 7919);
-  return rng;
 }
 
 export function newCase(def: CaseDef, variant: 'A' | 'B', seed: number): CaseState {
@@ -45,10 +45,12 @@ export function newCase(def: CaseDef, variant: 'A' | 'B', seed: number): CaseSta
     rolls: 1,
     found: [],
     visited: [],
+    spotsOpen: v.spots.filter((s) => s.open).map((s) => s.id),
     talks: {},
     trust,
-    chattyBonus: [],
-    deck: newDeck(def.startDeck, makeRng(seed)),
+    deck: [...def.startDeck],
+    hand: [],
+    resting: null,
     wrong: [],
     solved: null,
   };
@@ -63,8 +65,9 @@ function bumpTrust(state: CaseState, toy: ToyId, delta: number): void {
 export function inspect(prev: CaseState, v: Variant, spotId: string): CaseState {
   if (prev.visited.includes(spotId)) return prev;
   const spot = v.spots.find((s) => s.id === spotId);
-  if (!spot) return prev;
-  const state: CaseState = { ...prev, visited: [...prev.visited, spotId], found: [...prev.found] };
+  if (!spot || !prev.spotsOpen.includes(spotId)) return prev;
+  // Пока сыщик осматривает вагон, игрушка успевает отдохнуть.
+  const state: CaseState = { ...prev, visited: [...prev.visited, spotId], found: [...prev.found], resting: null };
   if (spot.clueId && !state.found.includes(spot.clueId)) state.found.push(spot.clueId);
   return state;
 }
@@ -73,16 +76,47 @@ export function inspect(prev: CaseState, v: Variant, spotId: string): CaseState 
 export function skipInspect(prev: CaseState, v: Variant): CaseState {
   const found = [...prev.found];
   for (const id of v.keyClues) if (!found.includes(id)) found.push(id);
-  return { ...prev, found };
+  return { ...prev, found, resting: null };
 }
 
 export function talkOf(state: CaseState, toy: ToyId): TalkState {
   return state.talks[toy] ?? newTalk(toy);
 }
 
+/** Можно ли сейчас подойти к игрушке. */
+export function canVisit(state: CaseState, toy: ToyId): boolean {
+  return state.resting !== toy;
+}
+
+/**
+ * Начать подход: сдаётся новая рука, ходы возвращаются.
+ * `first` — карты, которые должны оказаться в руке, если они есть в колоде (нужно для обучения).
+ */
+export function openTalk(prev: CaseState, toy: ToyId, first: CardId[] = []): CaseState {
+  if (!canVisit(prev, toy)) return prev;
+  const pool = [...prev.deck];
+  const hand: CardId[] = [];
+  for (const card of first) {
+    const i = pool.indexOf(card);
+    if (i >= 0 && hand.length < HAND_SIZE) hand.push(...pool.splice(i, 1));
+  }
+  const rest = shuffle(pool, makeRng(prev.seed + prev.rolls * 7919));
+  hand.push(...rest.slice(0, HAND_SIZE - hand.length));
+  return {
+    ...prev,
+    rolls: prev.rolls + 1,
+    hand,
+    // Заглянули к другой игрушке — прежняя собеседница отдохнула.
+    resting: null,
+    talks: { ...prev.talks, [toy]: newVisit(talkOf(prev, toy)) },
+  };
+}
+
 export type TalkMove =
   | { kind: 'hand'; index: number; topic?: string }
-  | { kind: 'clue'; clue: string; topic: string };
+  | { kind: 'clue'; clue: string; topic: string }
+  /** «А вот и нет!» из руки: слова игрушки и улика. */
+  | { kind: 'catch'; index: number; fact: string; clue: string };
 
 export interface TalkMoveResult {
   state: CaseState;
@@ -99,11 +133,16 @@ export function talkMove(
 ): TalkMoveResult {
   const toyCase = v.toys.find((t) => t.toy === toy)!;
   const talk = talkOf(prev, toy);
+  if (move.kind === 'catch' && prev.hand[move.index] !== 'gotcha') return { state: prev, events: [] };
   const play =
     move.kind === 'clue'
       ? ({ kind: 'clue', clue: move.clue, topic: move.topic } as const)
-      : ({ kind: 'card', card: prev.deck.hand[move.index], topic: move.topic } as const);
+      : move.kind === 'catch'
+        ? ({ kind: 'catch', fact: move.fact, clue: move.clue } as const)
+        : ({ kind: 'card', card: prev.hand[move.index], topic: move.topic } as const);
   if (play.kind === 'card' && !play.card) return { state: prev, events: [] };
+  // «А вот и нет!» играется только вместе с репликой и уликой.
+  if (play.kind === 'card' && play.card === 'gotcha') return { state: prev, events: [{ type: 'noeffect', reason: 'Выберите слова и улику.' }] };
 
   const blocked = whyNot(talk, toyCase, play);
   if (blocked) return { state: prev, events: [{ type: 'noeffect', reason: blocked }] };
@@ -114,27 +153,22 @@ export function talkMove(
     talks: { ...prev.talks, [toy]: res.talk },
     trust: { ...prev.trust },
   };
-  if (res.events.some((e) => e.type === 'sulk')) bumpTrust(state, toy, -1);
-  if (move.kind === 'hand') {
-    state.deck = discardFromHand(prev.deck, move.index, rngFor(prev));
-    state.rolls = prev.rolls + 1;
-  }
+  if (move.kind !== 'clue') state.hand = prev.hand.filter((_, i) => i !== move.index);
+  // Сердечки только прибавляются.
+  if (res.events.some((e) => e.type === 'mood' && e.to === 2)) bumpTrust(state, toy, 1);
+  if (res.events.some((e) => e.type === 'fact' && e.secret)) bumpTrust(state, toy, 1);
+  // Игрушка подсказала, куда заглянуть.
+  const spots = res.events.flatMap((e) => (e.type === 'lead' ? [e.spot] : e.type === 'hint' && e.hint.spot ? [e.hint.spot] : []));
+  const fresh = spots.filter((id) => !prev.spotsOpen.includes(id));
+  if (fresh.length > 0) state.spotsOpen = [...prev.spotsOpen, ...new Set(fresh)];
   return { state, events: res.events };
 }
 
-/** Мама развеселит надувшуюся игрушку. Сердечко при этом не возвращается. */
-export function askMom(prev: CaseState, toy: ToyId): TalkMoveResult {
-  const res = momHelps(talkOf(prev, toy));
-  return { state: { ...prev, talks: { ...prev.talks, [toy]: res.talk } }, events: res.events };
-}
-
-/** Закончить разговор. Если игрушка болтает — она получает сердечко (один раз за дело). */
+/** Закончить подход. Если в нём был хотя бы один ход, игрушка отдыхает, пока сыщик не заглянет к кому-то ещё. */
 export function leaveTalk(prev: CaseState, toy: ToyId): CaseState {
   const talk = prev.talks[toy];
-  if (!talk || talk.mood !== 2 || prev.chattyBonus.includes(toy)) return prev;
-  const state: CaseState = { ...prev, trust: { ...prev.trust }, chattyBonus: [...prev.chattyBonus, toy] };
-  bumpTrust(state, toy, 1);
-  return state;
+  if (!talk || talk.left >= VISIT_MOVES) return prev;
+  return { ...prev, resting: toy };
 }
 
 /** «Пропустить» в разговоре: простые факты всех тем, без секрета и сердечек. */
@@ -175,17 +209,26 @@ export interface AccuseResult {
   verdict: Verdict;
 }
 
-/** Вывод: кто (обязательно), почему и чем доказано (по желанию). */
+/** Вывод: кто (обязательно), почему и чем доказано (по желанию). Ошибка ничего не отнимает. */
 export function accuse(prev: CaseState, v: Variant, who: ToyId, why?: string, proof?: string): AccuseResult {
   if (prev.solved) return { state: prev, verdict: prev.solved.brilliant ? 'brilliant' : 'solved' };
-  if (who !== v.culprit) {
-    const state: CaseState = { ...prev, trust: { ...prev.trust }, wrong: [...prev.wrong, who] };
-    bumpTrust(state, who, -1);
-    return { state, verdict: 'wrong' };
-  }
+  if (who !== v.culprit) return { state: { ...prev, wrong: [...prev.wrong, who] }, verdict: 'wrong' };
   const brilliant = !!why && v.motiveFacts.includes(why) && !!proof && v.proofClues.includes(proof);
   const state: CaseState = { ...prev, solved: { brilliant, tries: prev.wrong.length + 1 } };
   return { state, verdict: brilliant ? 'brilliant' : 'solved' };
+}
+
+/**
+ * Какие карты можно получить в подарок: по одной от игрушек с наибольшим доверием,
+ * только новые — те, которых в колоде ещё нет. Не больше двух на выбор.
+ */
+export function giftOffers(state: CaseState, v: Variant, gifts: Partial<Record<ToyId, CardId>>, owned: readonly CardId[]): { toy: ToyId; card: CardId }[] {
+  return v.toys
+    .map((t) => ({ toy: t.toy, card: gifts[t.toy], trust: state.trust[t.toy] ?? 0 }))
+    .filter((o): o is { toy: ToyId; card: CardId; trust: number } => !!o.card && o.trust >= GIFT_TRUST && !owned.includes(o.card))
+    .sort((a, b) => b.trust - a.trust)
+    .slice(0, 2)
+    .map(({ toy, card }) => ({ toy, card }));
 }
 
 /** Кто оставит подарок: игрушка с наибольшим доверием, если сердечек хватает. */
@@ -198,5 +241,3 @@ export function giftGiver(state: CaseState, v: Variant): ToyId | null {
   }
   return best;
 }
-
-export type { CardId };

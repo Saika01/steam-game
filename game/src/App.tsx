@@ -1,84 +1,127 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CASE1 } from './data/case1';
-import { CARDS, TEMPERS, TOYS } from './data/toys';
+import { CARDS, GIFTS, TEMPERS, TOYS } from './data/toys';
 import {
   type CaseState,
   type Verdict,
   accuse,
-  askMom,
+  canVisit,
   getVariant,
-  giftGiver,
+  giftOffers,
   inspect,
   knownFacts,
   leaveTalk,
   newCase,
+  openTalk,
   skipInspect,
   skipTalk,
   talkMove,
   talkOf,
   TRUST_MAX,
 } from './engine/case';
-import { type Knowledge, loadKnowledge, saveKnowledge, withMark } from './engine/save';
-import { MOOD_NAMES, visibleSquintCost, whyNot } from './engine/talk';
-import { type CardId, GIRL_CARDS, type TalkEvent, type ToyId } from './engine/types';
+import { type Knowledge, loadKnowledge, saveKnowledge, TUTOR_DONE, withMark } from './engine/save';
+import { MOOD_NAMES, VISIT_MOVES, whyNot } from './engine/talk';
+import { type CardId, MOM_CARDS, type TalkEvent, TOPIC_CARDS, type ToyId } from './engine/types';
+import { downloadJournal, record, sessionId } from './journal';
 
-type Screen = 'menu' | 'car' | 'inspect' | 'talk' | 'accuse' | 'summary';
+type Screen = 'menu' | 'intro' | 'car' | 'inspect' | 'talk' | 'accuse' | 'summary';
 type HelpKey = 'inspect' | 'talk' | 'accuse';
 
 const DEF = CASE1;
+/** Через сколько секунд игрушка, с которой наговорились, снова готова к разговору. */
+const REST_SECONDS = 30;
+
+/** Введение: по одной фразе на экран. */
+const INTRO = [
+  'Это Сыщик. Ей семь. Она видала всякое.',
+  'Её поезд ходит по кругу. Пассажиры — её игрушки.',
+  'Проводница — мама. У мамы всегда есть чай.',
+  'Мадам Фуфу везла пирог на ярмарку. Коробка пуста.',
+];
+
+/** Шаги обучения действиями: мама подсказывает по одному шагу. */
+const T = { inspect: 0, spot: 1, back: 2, meet: 3, warm: 4, ask: 5, clue: 6, free: 7, rest: 8 } as const;
+/** С кого мама советует начать: у него нет нелюбимых карт. */
+const TUTOR_TOY: ToyId = 'oneear';
 
 const HELP: Record<HelpKey, { title: string; lines: string[] }> = {
   inspect: {
     title: 'Осмотр',
-    lines: [
-      'Нажимайте на места в вагоне. Где-то лежит улика, где-то пусто.',
-      'Найденная улика становится картой: её можно показать в разговоре и назвать в выводе.',
-      'Двух главных улик хватает, чтобы назвать виновного.',
-    ],
+    lines: ['Сначала открыты два места. Остальные подсказывают пассажиры.', 'Улику можно показать в разговоре и назвать в выводе.'],
   },
   talk: {
     title: 'Разговор',
     lines: [
-      'Выберите тему, потом карту. Карты сыщика добывают факты. Мамины карты поднимают настроение.',
-      'Простой факт игрушка расскажет, если не дуется. Глубокий — только когда болтает.',
-      'Пока игрушка болтает, вопрос ничего не стоит. Два вопроса подряд и больная тема портят настроение.',
-      'Улика, показанная к месту, открывает тему целиком и никого не обижает.',
-      'Надулась — потеряла сердечко. Мама всегда может её развеселить.',
-      'Чего игрушка не выносит и что любит, закрепляется на картах само.',
+      'Тема, потом карта. Прищур — вопрос, мамины карты помогают оттаять: на ступень за беседу.',
+      'Оттаивать некуда — игрушка пробалтывается: подскажет место или нрав соседа.',
+      'Никто не обижается: неудачный ход просто ничего не даёт.',
+      'За подход — четыре хода. Потом загляните к другим и возвращайтесь.',
+      'Улика к месту открывает тему. Секрет сам никто не расскажет.',
+      '«А вот и нет!» — выберите слова игрушки и улику, которая с ними не сходится. Не угадали — ничего страшного.',
     ],
   },
   accuse: {
     title: 'Вывод',
-    lines: [
-      'Назовите виновного. Этого достаточно, чтобы раскрыть дело.',
-      'Добавьте мотив и доказательство — дело будет раскрыто блестяще.',
-      'Ошиблись — ничего страшного: игрушка обидится, а вы попробуете снова.',
-    ],
+    lines: ['Назовите виновного — этого достаточно.', 'С мотивом и уликой дело раскрыто блестяще.', 'Ошиблись — ничего страшного, попробуете снова.'],
   },
 };
 
-function describe(e: TalkEvent, toyName: string): string {
+function describe(e: TalkEvent): string {
   switch (e.type) {
     case 'fact':
-      return `${e.secret ? 'Секрет. ' : ''}«${e.fact.text}»`;
+      return `${e.secret ? 'Секрет! +♥ ' : ''}«${e.fact.text}»`;
     case 'mood':
-      return `Настроение: ${MOOD_NAMES[e.from]} → ${MOOD_NAMES[e.to]}.`;
-    case 'sulk':
-      return `${toyName} дуется. Минус сердечко.`;
+      return e.to === 2 ? `${MOOD_NAMES[e.from]} → ${MOOD_NAMES[e.to]} +♥` : `${MOOD_NAMES[e.from]} → ${MOOD_NAMES[e.to]}`;
     case 'lens':
-      return e.hasSecret ? 'Лупа: в этой теме что-то спрятано.' : 'Лупа: в этой теме ничего особенного.';
-    case 'sore':
-      return 'Больная тема! Тут настроение портится сильнее.';
-    case 'gossip':
-      return `Сплетня: «${e.text}»`;
+      return e.hasSecret ? 'Лупа: тут секрет.' : 'Лупа: секрета нет.';
+    case 'fav':
+      return '♥ Любимая тема.';
+    case 'dodge':
+      return `«${e.text}» ${e.catchOnly ? 'Сам не расскажет: поймайте на слове.' : 'Расскажет, когда оттает.'}`;
+    case 'caught':
+      return e.trusts ? 'Попался!' : 'Попался! Краснеет, но молчит: расскажет, когда будет доверять.';
+    case 'bonus':
+      return e.text;
+    case 'hint':
+      return `Между делом: «${e.hint.text}»${e.hint.spot ? ' Новое место в вагоне!' : ''}${e.hint.mark ? ' Закреплено на карте.' : ''}`;
+    case 'lead':
+      return 'Новое место в вагоне!';
     case 'miss':
-      return 'Улика не к месту.';
+      return 'Улика не про это.';
     case 'noeffect':
       return e.reason;
-    case 'blanket':
-      return 'Под пледом уютно: следующий вопрос не обидит.';
     case 'learn':
-      return `«${e.note}» Закреплено на карте: ${CARDS[e.card].name} — ${e.kind === 'love' ? 'любит' : 'не выносит'}.`;
+      return `«${e.note}» На карте: ${e.kind === 'love' ? '♥ любит' : '✕ не действует'}.`;
+  }
+}
+
+/** Короткий снимок дела для журнала. */
+function snap(s: CaseState) {
+  return {
+    found: s.found,
+    trust: s.trust,
+    hand: s.hand,
+    moods: Object.fromEntries(Object.entries(s.talks).map(([id, t]) => [id, MOOD_NAMES[t.mood]])),
+    wrong: s.wrong,
+  };
+}
+
+/** Дело посреди партии: чтобы обновление страницы ничего не сбрасывало. */
+const CASE_KEY = 'chai-i-alibi:case';
+interface SavedCase {
+  state: CaseState;
+  screen: Screen;
+  toy: ToyId | null;
+}
+
+function loadCase(): SavedCase | null {
+  try {
+    const saved = JSON.parse(localStorage.getItem(CASE_KEY) ?? 'null') as SavedCase | null;
+    // Сохранение от прежней версии правил не подходит: начинаем дело заново.
+    if (!saved || saved.state.caseId !== DEF.id || !Array.isArray(saved.state.hand) || !Array.isArray(saved.state.spotsOpen)) return null;
+    return saved;
+  } catch {
+    return null;
   }
 }
 
@@ -88,11 +131,21 @@ function pickVariant(k: Knowledge): 'A' | 'B' {
   return pool[Math.floor(Math.random() * pool.length)].id;
 }
 
+function Hearts({ n }: { n: number }) {
+  return (
+    <span className="hearts" aria-label={`Доверие: ${n} из ${TRUST_MAX}`}>
+      {'♥'.repeat(n)}
+      {'♡'.repeat(TRUST_MAX - n)}
+    </span>
+  );
+}
+
 export function App() {
   const [know, setKnow] = useState<Knowledge>(() => loadKnowledge());
-  const [screen, setScreen] = useState<Screen>('menu');
-  const [state, setState] = useState<CaseState | null>(null);
-  const [toy, setToy] = useState<ToyId | null>(null);
+  const [saved] = useState(loadCase);
+  const [screen, setScreen] = useState<Screen>(saved?.screen ?? 'menu');
+  const [state, setState] = useState<CaseState | null>(saved?.state ?? null);
+  const [toy, setToy] = useState<ToyId | null>(saved?.toy ?? null);
   const [topic, setTopic] = useState<string | null>(null);
   const [log, setLog] = useState<string[]>([]);
   const [help, setHelp] = useState<HelpKey | null>(null);
@@ -102,45 +155,109 @@ export function App() {
   const [proof, setProof] = useState<string>('');
   const [verdict, setVerdict] = useState<Verdict | null>(null);
   const [playedInTalk, setPlayedInTalk] = useState(false);
+  const [slide, setSlide] = useState(0);
+  const [giftTaken, setGiftTaken] = useState<CardId | null>(null);
+  /** Играется «А вот и нет!»: какая карта руки, какие слова и какая улика выбраны. */
+  const [catching, setCatching] = useState<{ index: number; fact?: string } | null>(null);
 
   useEffect(() => saveKnowledge(know), [know]);
+  useEffect(() => {
+    try {
+      if (state && screen !== 'menu') localStorage.setItem(CASE_KEY, JSON.stringify({ state, screen, toy }));
+      else localStorage.removeItem(CASE_KEY);
+    } catch {
+      // Хранилище может быть недоступно: игра работает и без сохранения.
+    }
+  }, [state, screen, toy]);
+
+  // Игрушка, с которой наговорились, отдыхает, пока сыщик не заглянет к другим — или пока не пройдёт немного времени.
+  const resting = state?.resting ?? null;
+  useEffect(() => {
+    if (!resting) return;
+    const timer = setTimeout(() => {
+      record('rest-over', { toy: resting, by: 'time' });
+      setState((s) => (s && s.resting === resting ? { ...s, resting: null } : s));
+    }, REST_SECONDS * 1000);
+    return () => clearTimeout(timer);
+  }, [resting]);
 
   const v = useMemo(() => (state ? getVariant(DEF, state.variant) : null), [state]);
+
+  /** Продвинуть обучение до шага `to`, если оно ещё не дошло туда. */
+  const tutorTo = (to: number) => {
+    if (know.tutor < to) record('tutor', { from: know.tutor, to });
+    setKnow((k) => (k.tutor >= to ? k : { ...k, tutor: to }));
+  };
+  const markDone = (key: keyof Knowledge['done']) => setKnow((k) => (k.done[key] ? k : { ...k, done: { ...k.done, [key]: true } }));
 
   const start = () => {
     const variant = pickVariant(know);
     // Подаренные карты остаются в колоде на следующие партии.
     const def = { ...DEF, startDeck: [...DEF.startDeck, ...know.gifts] };
-    setState(newCase(def, variant, Date.now() % 1_000_000));
-    setScreen('car');
+    const seed = Date.now() % 1_000_000;
+    const fresh = newCase(def, variant, seed);
+    record('case-start', { case: DEF.id, variant, seed, deck: def.startDeck, known: know, ...snap(fresh) });
+    setState(fresh);
     setVerdict(null);
     setWho(null);
     setWhy('');
     setProof('');
     setLog([]);
+    setGiftTaken(null);
+    setSlide(0);
+    setScreen(know.done.intro ? 'car' : 'intro');
   };
 
   if (screen === 'menu' || !state || !v) {
     return (
       <main className="page menu">
         <h1>Чай и алиби</h1>
-        <p className="sub">Пробная версия на серых карточках. Дело первое: «{DEF.title}».</p>
+        <p className="sub">Дело первое: «{DEF.title}»</p>
         <button className="primary" onClick={start}>
           Начать дело
         </button>
         <p className="note">
-          Картинок, звука и анимации пока нет: проверяем, интересно ли играть. Раскрыто вариантов дела:{' '}
-          {know.solvedVariants.length} из {DEF.variants.length}.
+          Серые карточки: без картинок и звука. Раскрыто вариантов: {know.solvedVariants.length} из {DEF.variants.length}.
+        </p>
+        <p className="note small">
+          Журнал игры: сеанс {sessionId()}. <button onClick={downloadJournal}>Скачать</button>
         </p>
       </main>
     );
   }
 
-  const openHelp = (key: HelpKey) => setHelp(key);
+  // ---------- Введение ----------
+  if (screen === 'intro') {
+    const finish = (skipped: boolean) => {
+      record('intro-end', { skipped, slide });
+      markDone('intro');
+      setScreen('car');
+    };
+    const last = slide === INTRO.length - 1;
+    return (
+      <main className="page intro">
+        <div className="card slide">
+          <p className="picture">картинка {slide + 1}</p>
+          <p className="lead">{INTRO[slide]}</p>
+        </div>
+        <section className="bar center">
+          <button className="primary" onClick={() => (last ? finish(false) : setSlide(slide + 1))}>
+            {last ? 'За дело!' : 'Дальше'}
+          </button>
+          {!last && <button onClick={() => finish(true)}>Пропустить</button>}
+        </section>
+      </main>
+    );
+  }
+
+  const openHelp = (key: HelpKey) => {
+    record('help', { key });
+    setHelp(key);
+  };
   const helpBox = help && (
     <div className="overlay" onClick={() => setHelp(null)}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <h2>Как это работает: {HELP[help].title}</h2>
+        <h2>{HELP[help].title}</h2>
         <ul>
           {HELP[help].lines.map((l) => (
             <li key={l}>{l}</li>
@@ -153,77 +270,121 @@ export function App() {
     </div>
   );
 
+  /** Подсказка мамы: одна строка и подсвеченная цель. */
+  const tutorBox = (text: string | null) =>
+    text && (
+      <p className="tutor">
+        <span>Мама: «{text}»</span>
+        <button
+          className="link"
+          onClick={() => {
+            record('tutor-skip', { at: know.tutor });
+            setKnow((k) => ({ ...k, tutor: TUTOR_DONE }));
+          }}
+        >
+          без подсказок
+        </button>
+      </p>
+    );
+
   const clueOf = (id: string) => v.clues.find((c) => c.id === id)!;
+  const whereFound = (id: string) => v.spots.find((s) => s.clueId === id)?.title ?? '';
+  const tutor = know.tutor;
 
   // ---------- Вагон ----------
   if (screen === 'car') {
+    const newSpots = state.spotsOpen.filter((id) => !state.visited.includes(id)).length;
+    const hint =
+      tutor === T.inspect
+        ? 'Сыщик, сначала осмотрим вагон.'
+        : tutor <= T.meet
+          ? `Теперь поговорим. Начни с ${TOYS[TUTOR_TOY].name}а — он тихий.`
+          : tutor === T.rest
+            ? 'Он пока пьёт чай. Поговори с остальными. Готова — делай вывод.'
+            : null;
     return (
       <main className="page">
         <header className="top">
           <div>
             <h1>{DEF.title}</h1>
-            <p className="sub">За окном: {DEF.region}</p>
+            <p className="sub">{DEF.intro}</p>
           </div>
         </header>
-        <p className="lead">{DEF.intro}</p>
+        {tutorBox(hint)}
         <section className="grid toys">
           {v.toys.map((t) => {
             const info = TOYS[t.toy];
             const talk = state.talks[t.toy];
+            const glow = tutor > T.inspect && tutor <= T.meet && t.toy === TUTOR_TOY;
+            const resting = !canVisit(state, t.toy);
             return (
               <article className="card" key={t.toy}>
                 <h3>{info.name}</h3>
-                <p className="muted">{info.kind}</p>
-                <p>{info.look}</p>
-                <p className="muted">{talk ? `Сейчас ${MOOD_NAMES[talk.mood]}` : 'Ещё не говорили'}</p>
+                <p className="muted">{info.look}</p>
+                <p>
+                  <Hearts n={state.trust[t.toy] ?? 0} /> {talk && <span className="muted">{MOOD_NAMES[talk.mood]}</span>}
+                </p>
                 <button
+                  className={glow ? 'glow' : ''}
+                  disabled={resting}
                   onClick={() => {
+                    // Пока идёт обучение, в руке должны быть Чай и Прищур: мама учит на них.
+                    const next = openTalk(state, t.toy, tutor < TUTOR_DONE ? ['tea', 'squint'] : []);
+                    setState(next);
                     setToy(t.toy);
                     setTopic(null);
                     setLog([]);
                     setPlayedInTalk(false);
                     setScreen('talk');
-                    if (!know.done.talk) openHelp('talk');
+                    record('talk-open', { toy: t.toy, mood: MOOD_NAMES[talkOf(next, t.toy).mood], hand: next.hand });
+                    if (tutor === T.rest) tutorTo(TUTOR_DONE);
+                    else tutorTo(T.warm);
                   }}
                 >
-                  Поговорить
+                  {resting ? 'Пьёт чай' : 'Поговорить'}
                 </button>
+                {resting && <p className="muted small">Загляните пока к другим.</p>}
               </article>
             );
           })}
         </section>
         <section className="bar">
           <button
+            className={tutor === T.inspect || (tutor >= TUTOR_DONE && newSpots > 0) ? 'glow' : ''}
             onClick={() => {
               setSpotNote('');
               setScreen('inspect');
-              if (!know.done.inspect) openHelp('inspect');
+              record('inspect-open', { visited: state.visited });
+              if (tutor === T.inspect) tutorTo(T.spot);
             }}
           >
-            Осмотреть вагон
+            Осмотреть вагон{newSpots > 0 ? ` · новых мест: ${newSpots}` : ''}
           </button>
           <button
             className="primary"
             onClick={() => {
               setScreen('accuse');
               setVerdict(null);
+              record('accuse-open', { ...snap(state), facts: knownFacts(state, v).map((f) => f.fact.id) });
+              tutorTo(TUTOR_DONE);
             }}
           >
             Сделать вывод
           </button>
         </section>
-        <section>
-          <h2>Улики: {state.found.length}</h2>
-          <div className="grid clues">
-            {state.found.map((id) => (
-              <article className="card small" key={id}>
-                <h4>{clueOf(id).title}</h4>
-                <p>{clueOf(id).text}</p>
-              </article>
-            ))}
-            {state.found.length === 0 && <p className="muted">Пока ни одной. Осмотрите вагон.</p>}
-          </div>
-        </section>
+        {state.found.length > 0 && (
+          <section>
+            <h2>Улики</h2>
+            <div className="grid clues">
+              {state.found.map((id) => (
+                <article className="card small" key={id}>
+                  <h4>{clueOf(id).title}</h4>
+                  <p className="muted">{whereFound(id)}</p>
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
         {helpBox}
       </main>
     );
@@ -232,9 +393,12 @@ export function App() {
   // ---------- Осмотр ----------
   if (screen === 'inspect') {
     const leave = () => {
-      if (state.visited.length > 0 && !know.done.inspect) setKnow({ ...know, done: { ...know.done, inspect: true } });
+      if (state.visited.length > 0) markDone('inspect');
+      record('inspect-leave', { visited: state.visited, found: state.found });
+      if (tutor <= T.back) tutorTo(T.meet);
       setScreen('car');
     };
+    const hint = tutor === T.spot ? 'Загляни в коробку.' : tutor === T.back ? 'Улика! Где искать дальше, подскажут пассажиры.' : null;
     return (
       <main className="page">
         <header className="top">
@@ -244,35 +408,48 @@ export function App() {
             {know.done.inspect && (
               <button
                 onClick={() => {
-                  setState(skipInspect(state, v));
-                  setSpotNote('Мама подсказала, где искать: две главные улики у вас.');
+                  const next = skipInspect(state, v);
+                  record('inspect-skip', { found: next.found });
+                  setState(next);
+                  setSpotNote('Мама подсказала: две главные улики у вас.');
                 }}
               >
                 Пропустить
               </button>
             )}
-            <button className="primary" onClick={leave}>
-              Вернуться в вагон
+            <button className={`primary ${tutor === T.back ? 'glow' : ''}`} onClick={leave}>
+              В вагон
             </button>
           </div>
         </header>
-        <p className="lead">{spotNote || 'Куда посмотрим?'}</p>
+        {tutorBox(hint)}
+        <p className="lead">{spotNote}</p>
         <section className="grid spots">
           {v.spots.map((s) => {
             const seen = state.visited.includes(s.id);
             const clue = s.clueId ? clueOf(s.clueId) : null;
+            if (!state.spotsOpen.includes(s.id)) {
+              return (
+                <button key={s.id} className="card spot off" disabled>
+                  <h3>?</h3>
+                  <p className="muted">Подскажут пассажиры</p>
+                </button>
+              );
+            }
             return (
               <button
                 key={s.id}
-                className={`card spot ${seen ? 'seen' : ''}`}
+                className={`card spot ${tutor === T.spot && s.id === 'box' ? 'glow' : ''}`}
                 disabled={seen}
                 onClick={() => {
+                  record('inspect-spot', { spot: s.id, clue: s.clueId ?? null });
                   setState(inspect(state, v, s.id));
-                  setSpotNote(clue ? `Улика! ${clue.title}. ${clue.text}` : (s.emptyText ?? 'Тут ничего.'));
+                  setSpotNote(clue ? `Улика! ${clue.text}` : (s.emptyText ?? 'Тут ничего.'));
+                  if (tutor === T.spot) tutorTo(T.back);
                 }}
               >
                 <h3>{s.title}</h3>
-                <p className="muted">{seen ? (clue ? `Найдено: ${clue.title}` : 'Пусто') : 'Посмотреть'}</p>
+                {seen && <p className="muted">{clue ? clue.title : 'пусто'}</p>}
               </button>
             );
           })}
@@ -288,25 +465,112 @@ export function App() {
     const toyCase = v.toys.find((t) => t.toy === toy)!;
     const talk = talkOf(state, toy);
     const marks = know.marks[toy] ?? {};
+    const hand = state.hand;
+    const done = talk.left <= 0;
 
-    const apply = (res: { state: CaseState; events: TalkEvent[] }) => {
+    // Обучение: шаг, который сейчас имеет смысл показывать.
+    let step: number = tutor;
+    if (step === T.warm && (talk.mood > 0 || !hand.some((c) => MOM_CARDS.includes(c)))) step = T.ask;
+    if (step === T.ask && !hand.includes('squint')) step = T.clue;
+    if (step === T.clue && state.found.length === 0) step = T.free;
+    const warmCard = hand.includes('tea') ? 'tea' : hand.find((c) => MOM_CARDS.includes(c));
+    const hint = done
+      ? tutor < TUTOR_DONE
+        ? 'Наговорились. Заканчивай — потом вернёшься.'
+        : null
+      : step === T.warm
+        ? `Стесняется. Сыграй карту «${warmCard ? CARDS[warmCard].name : 'Чай'}».`
+        : step === T.ask
+          ? topic
+            ? 'Теперь Прищур.'
+            : 'Выбери тему. О любимом говорят охотнее.'
+          : step === T.clue
+            ? 'Покажи улику: тема, потом улика. Не подойдёт — не страшно.'
+            : step === T.free
+              ? 'Дальше сама. Ходов немного — выбирай.'
+              : null;
+
+    const apply = (res: { state: CaseState; events: TalkEvent[] }, move: Record<string, unknown>) => {
+      record('talk-move', {
+        toy,
+        ...move,
+        moodBefore: MOOD_NAMES[talk.mood],
+        moodAfter: MOOD_NAMES[talkOf(res.state, toy).mood],
+        changed: res.state !== state,
+        events: res.events,
+        said: res.events.map(describe),
+        revealed: talkOf(res.state, toy).revealed,
+        trust: res.state.trust[toy],
+        left: talkOf(res.state, toy).left,
+        handAfter: res.state.hand,
+      });
       setState(res.state);
-      setLog(res.events.map((e) => describe(e, info.name)));
-      let next = know;
-      for (const e of res.events) if (e.type === 'learn') next = withMark(next, toy, e.card, e.kind, e.note);
-      if (next !== know) setKnow(next);
-      if (res.state !== state) setPlayedInTalk(true);
+      // «На карте» пишем только в первый раз; дальше — одна реплика игрушки.
+      setLog(res.events.map((e) => (e.type === 'learn' && marks[e.card] ? `«${e.note}»` : describe(e))));
+      setKnow((k) => {
+        let next = k;
+        for (const e of res.events) {
+          if (e.type === 'learn') next = withMark(next, toy, e.card, e.kind, e.note);
+          // Игрушка проболталась про нрав соседа — метка сразу на карте.
+          if (e.type === 'hint' && e.hint.mark) {
+            const m = e.hint.mark;
+            next = withMark(next, m.toy, m.card, m.kind, TEMPERS[m.toy][m.kind][m.card] ?? e.hint.text);
+          }
+        }
+        return next;
+      });
+      if (res.state === state) return;
+      setPlayedInTalk(true);
+      // Обучение идёт дальше, когда сделано то, о чём просила мама.
+      const after = talkOf(res.state, toy);
+      if (step === T.warm && (move.play === 'card' || after.mood > 0)) tutorTo(T.ask);
+      else if (step === T.ask && move.card === 'squint') tutorTo(res.state.found.length > 0 ? T.clue : T.free);
+      else if (step === T.clue && move.play === 'clue') tutorTo(T.free);
     };
 
     const playHand = (index: number) => {
-      const card = state.deck.hand[index];
-      const needsTopic = GIRL_CARDS.includes(card);
-      apply(talkMove(state, v, TEMPERS, toy, { kind: 'hand', index, topic: needsTopic ? (topic ?? undefined) : undefined }));
+      const card = hand[index];
+      if (card === 'gotcha') {
+        // Эта карта играется вместе со словами игрушки и уликой.
+        const blockedNow = whyNot(talk, toyCase, { kind: 'catch', fact: '', clue: '' });
+        if (blockedNow) return setLog([blockedNow]);
+        record('catch-open', { toy });
+        return setCatching({ index });
+      }
+      const needsTopic = TOPIC_CARDS.includes(card);
+      const blocked = whyNot(talk, toyCase, { kind: 'card', card, topic: topic ?? undefined });
+      apply(talkMove(state, v, TEMPERS, toy, { kind: 'hand', index, topic: needsTopic ? (topic ?? undefined) : undefined }), {
+        play: 'card',
+        card,
+        topic: needsTopic ? topic : null,
+        blocked,
+        handBefore: hand,
+      });
+    };
+
+    const heard = toyCase.topics.flatMap((t) => {
+      const shown = talk.revealed[t.id] ?? 0;
+      return [...(shown >= 1 ? [t.simple] : []), ...(shown >= 2 ? [t.deep] : [])];
+    });
+    const playCatch = (clue: string) => {
+      if (!catching?.fact) return;
+      apply(talkMove(state, v, TEMPERS, toy, { kind: 'catch', index: catching.index, fact: catching.fact, clue }), {
+        play: 'catch',
+        card: 'gotcha',
+        fact: catching.fact,
+        clue,
+        handBefore: hand,
+      });
+      setCatching(null);
     };
 
     const leave = () => {
-      setState(leaveTalk(state, toy));
-      if (playedInTalk && !know.done.talk) setKnow({ ...know, done: { ...know.done, talk: true } });
+      setCatching(null);
+      const next = leaveTalk(state, toy);
+      record('talk-leave', { toy, mood: MOOD_NAMES[talk.mood], revealed: talk.revealed, dodged: talk.dodged, fav: talk.fav, lensed: talk.lensed, left: talk.left, trust: next.trust[toy] });
+      setState(next);
+      if (playedInTalk) markDone('talk');
+      if (tutor >= T.warm && tutor < T.rest) tutorTo(T.rest);
       setScreen('car');
     };
 
@@ -314,28 +578,31 @@ export function App() {
       <main className="page">
         <header className="top">
           <div>
-            <h1>{info.name}</h1>
-            <p className="sub">
-              {info.kind} · {info.look}
-            </p>
+            <h1>
+              {info.name} <Hearts n={state.trust[toy] ?? 0} />
+            </h1>
+            <p className="sub">{info.look}</p>
           </div>
           <div className="bar">
             <button onClick={() => openHelp('talk')}>Как это работает</button>
             {know.done.talk && (
               <button
                 onClick={() => {
-                  setState(skipTalk(state, v, toy));
-                  setLog(['Мама пересказала главное. Секрета и сердечек так не получить.']);
+                  const next = skipTalk(state, v, toy);
+                  record('talk-skip', { toy, revealed: talkOf(next, toy).revealed });
+                  setState(next);
+                  setLog(['Мама пересказала главное. Без секрета.']);
                 }}
               >
                 Пропустить
               </button>
             )}
-            <button className="primary" onClick={leave}>
-              Закончить разговор
+            <button className={`primary ${done ? 'glow' : ''}`} onClick={leave}>
+              Закончить
             </button>
           </div>
         </header>
+        {tutorBox(hint)}
 
         <section className="mood">
           {MOOD_NAMES.map((name, i) => (
@@ -343,75 +610,121 @@ export function App() {
               {name}
             </span>
           ))}
-          {talk.blanket && <span className="tag">под пледом</span>}
-          {talk.mood === 0 && <button onClick={() => apply(askMom(state, toy))}>Мама, помоги</button>}
+          <span className="moves" aria-label={`Осталось ходов: ${talk.left} из ${VISIT_MOVES}`}>
+            {'●'.repeat(talk.left)}
+            {'○'.repeat(VISIT_MOVES - talk.left)}
+          </span>
         </section>
 
         <section className="grid topics">
           {toyCase.topics.map((t) => {
             const shown = talk.revealed[t.id] ?? 0;
-            const cost = visibleSquintCost(talk, TEMPERS[toy], t.id, Boolean(marks.squint));
+            const isFav = talk.fav.includes(t.id);
             return (
-              <button key={t.id} className={`card topic ${topic === t.id ? 'picked' : ''}`} onClick={() => setTopic(t.id)}>
+              <button
+                key={t.id}
+                className={`card topic ${topic === t.id ? 'picked' : ''} ${step === T.ask && !topic ? 'glow' : ''}`}
+                onClick={() => {
+                  record('topic', { toy, topic: t.id });
+                  setTopic(t.id);
+                }}
+              >
                 <h3>{t.title}</h3>
                 <p className="tags">
-                  {talk.sore.includes(t.id) && <span className="tag bad">больная тема</span>}
-                  {t.id in talk.lensed && (
-                    <span className={`tag ${talk.lensed[t.id] ? 'bad' : ''}`}>
-                      {talk.lensed[t.id] ? 'тут секрет' : 'секрета нет'}
-                    </span>
-                  )}
+                  {isFav && <span className="tag good">♥ любимая</span>}
+                  {t.id in talk.lensed && <span className="tag">{talk.lensed[t.id] ? 'тут секрет' : 'без секрета'}</span>}
+                  {shown < 2 && talk.dodged.includes(t.id) && <span className="tag">{t.secret ? (talk.caught ? 'пойман на слове' : 'что-то скрывает') : 'ещё стесняется'}</span>}
                 </p>
-                <p>{shown >= 1 ? `«${t.simple.text}»` : '…'}</p>
-                <p>{shown >= 2 ? `«${t.deep.text}»` : shown === 1 ? 'Что-то недоговаривает.' : ''}</p>
-                {shown < 2 && talk.mood > 0 && <p className="muted">{cost === 0 ? 'Прищур сейчас: даром' : `Прищур сейчас: −${cost} к настроению`}</p>}
+                {shown >= 1 && <p>«{t.simple.text}»</p>}
+                {shown >= 2 ? <p>«{t.deep.text}»</p> : shown === 1 && <p className="muted">Недоговаривает…</p>}
               </button>
             );
           })}
         </section>
 
         <section className="log" aria-live="polite">
-          {log.length === 0 ? <p className="muted">Выберите тему, потом карту.</p> : log.map((l, i) => <p key={i}>{l}</p>)}
+          {log.map((l, i) => (
+            <p key={i}>{l}</p>
+          ))}
         </section>
 
-        <h2>Карты в руке</h2>
+        {catching && (
+          <section className="card catch">
+            <h3>А вот и нет!</h3>
+            <p className="muted">{catching.fact ? 'Какая улика с этим не сходится?' : 'Какие слова не сходятся с уликой?'}</p>
+            <div className="lines">
+              {!catching.fact &&
+                heard.map((f) => (
+                  <button key={f.id} onClick={() => setCatching({ ...catching, fact: f.id })}>
+                    «{f.text}»
+                  </button>
+                ))}
+              {!catching.fact && heard.length === 0 && <p>Пока не к чему придраться: сначала расспросите.</p>}
+              {catching.fact && (
+                <>
+                  <p>«{heard.find((f) => f.id === catching.fact)?.text}»</p>
+                  {state.found.map((id) => (
+                    <button key={id} onClick={() => playCatch(id)} title={clueOf(id).text}>
+                      {clueOf(id).title}
+                    </button>
+                  ))}
+                  {state.found.length === 0 && <p>Улик пока нет: осмотрите вагон.</p>}
+                </>
+              )}
+            </div>
+            <button className="link" onClick={() => setCatching(null)}>
+              передумала
+            </button>
+          </section>
+        )}
+
         <section className="grid hand">
-          {state.deck.hand.map((card, i) => {
+          {hand.map((card, i) => {
             const c = CARDS[card];
             const mark = marks[card];
             const blocked = whyNot(talk, toyCase, { kind: 'card', card, topic: topic ?? undefined });
+            const glow = (step === T.warm && card === warmCard) || (step === T.ask && !!topic && card === 'squint');
             return (
-              <button key={`${card}-${i}`} className={`card play ${c.who}`} onClick={() => playHand(i)} title={blocked ?? c.text}>
-                <h4>{c.name}</h4>
-                <p className="muted">{c.who === 'girl' ? 'сыщик' : 'мама'}</p>
+              <button
+                key={`${card}-${i}`}
+                className={`card play ${c.who} ${glow ? 'glow' : ''} ${blocked ? 'off' : ''} ${catching?.index === i ? 'picked' : ''}`}
+                onClick={() => playHand(i)}
+                title={blocked ?? c.text}
+              >
+                <h4>
+                  {c.name} <span className="muted who">{c.who === 'girl' ? 'сыщик' : 'мама'}</span>
+                </h4>
                 <p>{c.text}</p>
-                {mark && <p className={`tag ${mark.kind === 'hate' ? 'bad' : 'good'}`}>{mark.kind === 'love' ? '♥ любит' : '✕ не выносит'}</p>}
-                {blocked && <p className="muted">{blocked}</p>}
+                {mark && <p className={`tag ${mark.kind === 'hate' ? 'bad' : 'good'}`}>{mark.kind === 'love' ? '♥ любит' : '✕ не действует'}</p>}
               </button>
             );
           })}
         </section>
 
-        <h2>Улики</h2>
-        <section className="grid clues">
-          {state.found.length === 0 && <p className="muted">Улик пока нет. Они находятся при осмотре вагона.</p>}
-          {state.found.map((id) => {
-            const clue = clueOf(id);
-            return (
-              <button
-                key={id}
-                className="card small play"
-                onClick={() => {
-                  if (!topic) return setLog(['Сначала выберите тему.']);
-                  apply(talkMove(state, v, TEMPERS, toy, { kind: 'clue', clue: id, topic }));
-                }}
-              >
-                <h4>{clue.title}</h4>
-                <p>{clue.text}</p>
-              </button>
-            );
-          })}
-        </section>
+        {state.found.length > 0 && (
+          <section className="grid clues">
+            {state.found.map((id) => {
+              const clue = clueOf(id);
+              return (
+                <button
+                  key={id}
+                  className={`card small play ${step === T.clue ? 'glow' : ''}`}
+                  title={clue.text}
+                  onClick={() => {
+                    if (!topic) {
+                      record('talk-move', { toy, play: 'clue', clue: id, topic: null, blocked: 'Сначала выберите тему.' });
+                      return setLog(['Сначала выберите тему.']);
+                    }
+                    apply(talkMove(state, v, TEMPERS, toy, { kind: 'clue', clue: id, topic }), { play: 'clue', clue: id, topic });
+                  }}
+                >
+                  <h4>{clue.title}</h4>
+                  <p className="muted">{whereFound(id)}</p>
+                </button>
+              );
+            })}
+          </section>
+        )}
         {helpBox}
       </main>
     );
@@ -423,11 +736,20 @@ export function App() {
     const submit = () => {
       if (!who) return;
       const res = accuse(state, v, who, why || undefined, proof || undefined);
+      record('accuse', {
+        who,
+        why: why || null,
+        proof: proof || null,
+        verdict: res.verdict,
+        culprit: v.culprit,
+        solved: res.state.solved,
+        ...snap(res.state),
+      });
       setState(res.state);
       setVerdict(res.verdict);
       if (res.verdict !== 'wrong') {
         const id = `${DEF.id}:${v.id}`;
-        if (!know.solvedVariants.includes(id)) setKnow({ ...know, solvedVariants: [...know.solvedVariants, id] });
+        setKnow((k) => (k.solvedVariants.includes(id) ? k : { ...k, solvedVariants: [...k.solvedVariants, id] }));
         setScreen('summary');
       }
     };
@@ -437,25 +759,34 @@ export function App() {
           <h1>Вывод</h1>
           <div className="bar">
             <button onClick={() => openHelp('accuse')}>Как это работает</button>
-            <button onClick={() => setScreen('car')}>Вернуться в вагон</button>
+            <button onClick={() => setScreen('car')}>В вагон</button>
           </div>
         </header>
-        {verdict === 'wrong' && who && (
-          <p className="lead">
-            Мама: «Сыщик, ты уверена?» {TOYS[who].name} обиженно отворачивается. Попробуйте ещё раз.
-          </p>
-        )}
+        {verdict === 'wrong' && who && <p className="lead">{TOYS[who].name}: «Это не я! Честное игрушечное». Мама улыбается: «Подумай ещё».</p>}
         <h2>Кто</h2>
         <section className="grid toys">
           {v.toys.map((t) => (
-            <button key={t.toy} className={`card ${who === t.toy ? 'picked' : ''}`} onClick={() => setWho(t.toy)}>
+            <button
+              key={t.toy}
+              className={`card ${who === t.toy ? 'picked' : ''}`}
+              onClick={() => {
+                record('accuse-who', { who: t.toy });
+                setWho(t.toy);
+              }}
+            >
               <h3>{TOYS[t.toy].name}</h3>
-              <p className="muted">{TOYS[t.toy].kind}</p>
+              <Hearts n={state.trust[t.toy] ?? 0} />
             </button>
           ))}
         </section>
         <h2>Почему (по желанию)</h2>
-        <select value={why} onChange={(e) => setWhy(e.target.value)}>
+        <select
+          value={why}
+          onChange={(e) => {
+            record('accuse-why', { fact: e.target.value || null });
+            setWhy(e.target.value);
+          }}
+        >
           <option value="">— не называть —</option>
           {facts.map((f) => (
             <option key={f.fact.id} value={f.fact.id}>
@@ -464,7 +795,13 @@ export function App() {
           ))}
         </select>
         <h2>Чем доказано (по желанию)</h2>
-        <select value={proof} onChange={(e) => setProof(e.target.value)}>
+        <select
+          value={proof}
+          onChange={(e) => {
+            record('accuse-proof', { clue: e.target.value || null });
+            setProof(e.target.value);
+          }}
+        >
           <option value="">— не называть —</option>
           {state.found.map((id) => (
             <option key={id} value={id}>
@@ -483,34 +820,22 @@ export function App() {
   }
 
   // ---------- Итоги ----------
-  const giver = giftGiver(state, v);
-  const giftOptions: CardId[] = ['blanket', 'cookie'];
+  const offers = giftOffers(state, v, GIFTS, [...DEF.startDeck, ...know.gifts.filter((c) => c !== giftTaken)]);
   return (
     <main className="page">
       <h1>{state.solved?.brilliant ? 'Дело раскрыто блестяще' : 'Дело раскрыто'}</h1>
       <p className="lead">{v.truth}</p>
-      {state.solved?.brilliant ? (
-        <p>{TOYS[v.culprit].name} сам всё объяснил и помирился с {TOYS[DEF.victim].name}.</p>
-      ) : (
-        <p className="muted">Мотив и доказательство названы не были: виновный найден, но объясняться не стал.</p>
-      )}
-      <p className="muted">Попыток: {state.solved?.tries ?? 1}.</p>
+      {!state.solved?.brilliant && <p className="muted">Без мотива и улики виновный объясняться не стал.</p>}
       <p className="echo">{DEF.echo}</p>
 
       <h2>Доверие</h2>
       <section className="grid toys">
-        {v.toys.map((t) => {
-          const n = state.trust[t.toy] ?? 0;
-          return (
-            <article className="card" key={t.toy}>
-              <h3>{TOYS[t.toy].name}</h3>
-              <p className="hearts">
-                {'♥'.repeat(n)}
-                {'♡'.repeat(TRUST_MAX - n)}
-              </p>
-            </article>
-          );
-        })}
+        {v.toys.map((t) => (
+          <article className="card" key={t.toy}>
+            <h3>{TOYS[t.toy].name}</h3>
+            <Hearts n={state.trust[t.toy] ?? 0} />
+          </article>
+        ))}
       </section>
 
       <h2>Круг дороги</h2>
@@ -519,34 +844,39 @@ export function App() {
       </p>
 
       <h2>Станция</h2>
-      {giver ? (
+      {offers.length > 0 ? (
         <>
-          <p>{TOYS[giver].name} выходит и оставляет подарок на память. Выберите одну карту:</p>
+          <p>Пассажиры выходят и дарят карты на память. {offers.length > 1 ? 'Выберите одну:' : ''}</p>
           <section className="grid hand">
-            {giftOptions.map((card) => (
+            {offers.map(({ toy: from, card }) => (
               <button
                 key={card}
-                className={`card play mom ${know.gifts.includes(card) ? 'picked' : ''}`}
-                onClick={() => !know.gifts.includes(card) && setKnow({ ...know, gifts: [...know.gifts, card] })}
+                className={`card play mom ${giftTaken === card ? 'picked' : ''}`}
+                disabled={giftTaken !== null}
+                onClick={() => {
+                  record('gift', { from, card });
+                  setGiftTaken(card);
+                  setKnow((k) => ({ ...k, gifts: [...k.gifts, card] }));
+                }}
               >
                 <h4>{CARDS[card].name}</h4>
+                <p className="muted">от: {TOYS[from].name}</p>
                 <p>{CARDS[card].text}</p>
-                {know.gifts.includes(card) && <p className="tag good">в колоде</p>}
+                {giftTaken === card && <p className="tag good">в колоде</p>}
               </button>
             ))}
           </section>
         </>
       ) : (
-        <p className="muted">Никто не оставил подарка: для этого игрушке нужно хотя бы два сердечка.</p>
+        <p className="muted">Новых подарков нет: нужна игрушка с двумя сердечками, чьей карты у вас ещё нет.</p>
       )}
 
       <section className="bar">
         <button className="primary" onClick={start}>
-          Сыграть дело ещё раз
+          Сыграть ещё раз
         </button>
         <button onClick={() => setScreen('menu')}>В меню</button>
       </section>
-      <p className="note">Второе дело появится в следующей версии. У этого дела два варианта виновного.</p>
     </main>
   );
 }

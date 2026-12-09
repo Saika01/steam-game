@@ -1,67 +1,64 @@
-import type { CardId, Clue, Mood, Play, TalkEvent, TalkState, Temper, ToyId, ToyInCase } from './types';
-import { GIRL_CARDS } from './types';
+import type { CardId, Clue, Mood, Play, TalkEvent, TalkState, Temper, ToyId, ToyInCase, Topic } from './types';
+import { TOPIC_CARDS } from './types';
 
-export const MOOD_NAMES = ['дуется', 'стесняется', 'болтает'] as const;
+/**
+ * Правила разговора. Главное: никто не обижается.
+ * Игрушка только оттаивает; неудачный ход просто ничего не даёт — со смешной репликой.
+ * Интерес в том, что ходов за подход мало, а вариантов много, и в том, что секрет нужно разгадать:
+ * сам его никто не расскажет — игрушку ловят на слове картой «А вот и нет!».
+ */
 
-/** Обычное действие маминых карт и Лупы на настроение. */
-const BASE_MOOD: Record<CardId, number> = { squint: 0, lens: 0, tea: 1, joke: 1, blanket: 0, cookie: 2 };
+export const MOOD_NAMES = ['стесняется', 'оттаивает', 'доверяет'] as const;
+
+/** Сколько ходов в одном подходе к игрушке. */
+export const VISIT_MOVES = 4;
+
+const DEFAULT_DODGE = 'Ой… а давайте про что-нибудь другое?';
 
 export function newTalk(toy: ToyId): TalkState {
-  return { toy, mood: 1, revealed: {}, lensed: {}, sore: [], last: null, blanket: false, gossipGiven: false };
+  return {
+    toy,
+    mood: 0,
+    revealed: {},
+    lensed: {},
+    dodged: [],
+    fav: [],
+    used: [],
+    left: VISIT_MOVES,
+    warmed: false,
+    hints: 0,
+    caught: false,
+  };
 }
 
-function clampMood(n: number): Mood {
-  return Math.max(0, Math.min(2, n)) as Mood;
+/** Новый подход: ходы возвращаются, мамины карты снова действуют. Всё узнанное остаётся. */
+export function newVisit(talk: TalkState): TalkState {
+  return { ...talk, used: [], left: VISIT_MOVES, warmed: false };
 }
 
-function isGirlPlay(play: Play): boolean {
-  return play.kind === 'clue' || GIRL_CARDS.includes(play.card);
+/** Насколько игрушка должна оттаять, чтобы ответить на следующий вопрос темы. Секрет вопросом не открыть. */
+export function needFor(topic: Topic, shown: number, temper: Temper): Mood {
+  if (shown >= 1) return 1;
+  // Кто не выносит Прищур, на вопросы начинает отвечать, только когда оттает.
+  return temper.hate.squint && !topic.favorite ? 1 : 0;
 }
 
-/**
- * Сколько ступеней настроения стоит Прищур в этой теме прямо сейчас.
- * Пока игрушка болтает, обычный вопрос ничего не стоит; больная тема стоит две ступени;
- * второй Прищур подряд — на ступень дороже.
- */
-/**
- * Цена Прищура, какой её видит игрок: без того, что он ещё не узнал.
- * Больная тема учитывается, только если её уже задели или нашли Лупой;
- * нрав игрушки — только если он уже закреплён на карте.
- */
-export function visibleSquintCost(talk: TalkState, temper: Temper, topicId: string, knowsTemper: boolean): number {
-  if (talk.blanket) return 0;
-  let cost = talk.mood === 2 ? 0 : 1;
-  if (talk.sore.includes(topicId) || talk.lensed[topicId]) cost = 2;
-  if (talk.last === 'squint') cost += 1;
-  if (knowsTemper && temper.squintMin) cost = Math.max(cost, temper.squintMin);
-  return cost;
-}
-
-export function squintCost(talk: TalkState, toyCase: ToyInCase, temper: Temper, topicId: string): number {
-  if (talk.blanket) return 0;
-  const topic = toyCase.topics.find((t) => t.id === topicId);
-  let cost = talk.mood === 2 ? 0 : 1;
-  if (topic?.secret) cost = 2;
-  if (talk.last === 'squint') cost += 1;
-  if (temper.squintMin) cost = Math.max(cost, temper.squintMin);
-  return cost;
-}
-
-/** Почему ход сейчас нельзя сделать; null — можно. */
+/** Почему ход сейчас нельзя сделать; null — можно. Запрещённый ход не тратится. */
 export function whyNot(talk: TalkState, toyCase: ToyInCase, play: Play): string | null {
-  if (isGirlPlay(play) && talk.mood === 0) return 'Дуется и не слушает. Сначала её нужно развеселить.';
-  if (play.kind === 'card' && !GIRL_CARDS.includes(play.card)) return null;
+  if (talk.left <= 0) return 'Наговорились. Загляните попозже.';
+  if (play.kind === 'catch') {
+    const secret = toyCase.topics.find((t) => t.secret);
+    if (secret && (talk.revealed[secret.id] ?? 0) >= 2) return 'Секрет уже рассказан.';
+    return null;
+  }
+  if (play.kind === 'card' && !TOPIC_CARDS.includes(play.card)) return null;
   if (!play.topic) return 'Сначала выберите тему.';
   const topic = toyCase.topics.find((t) => t.id === play.topic);
   if (!topic) return 'Такой темы нет.';
-  const shown = talk.revealed[topic.id] ?? 0;
   if (play.kind === 'card' && play.card === 'lens') {
     return topic.id in talk.lensed ? 'Эту тему уже разглядели.' : null;
   }
-  if (shown >= 2) return 'В этой теме уже всё рассказано.';
-  if (play.kind === 'card' && play.card === 'squint' && shown === 1 && talk.mood < 2) {
-    return 'Дальше расскажет, только когда разболтается.';
-  }
+  if ((talk.revealed[topic.id] ?? 0) >= 2) return 'В этой теме уже всё рассказано.';
   return null;
 }
 
@@ -71,26 +68,55 @@ export interface PlayResult {
 }
 
 /** Сыграть карту или улику. Состояние не меняется на месте — возвращается новое. */
-export function playTalk(
-  prev: TalkState,
-  toyCase: ToyInCase,
-  temper: Temper,
-  clues: readonly Clue[],
-  play: Play,
-): PlayResult {
+export function playTalk(prev: TalkState, toyCase: ToyInCase, temper: Temper, clues: readonly Clue[], play: Play): PlayResult {
   const reason = whyNot(prev, toyCase, play);
   if (reason) return { talk: prev, events: [{ type: 'noeffect', reason }] };
 
-  const talk: TalkState = { ...prev, revealed: { ...prev.revealed }, lensed: { ...prev.lensed }, sore: [...prev.sore] };
+  const talk: TalkState = {
+    ...prev,
+    revealed: { ...prev.revealed },
+    lensed: { ...prev.lensed },
+    dodged: [...prev.dodged],
+    fav: [...prev.fav],
+    used: [...prev.used],
+    left: prev.left - 1,
+  };
   const events: TalkEvent[] = [];
+  const secret = toyCase.topics.find((t) => t.secret);
 
-  const setMood = (to: number) => {
+  const reveal = (topic: Topic, upTo: number) => {
+    const shown = talk.revealed[topic.id] ?? 0;
+    if (shown < 1 && upTo >= 1) {
+      events.push({ type: 'fact', fact: topic.simple, secret: false });
+      if (topic.lead) events.push({ type: 'lead', spot: topic.lead });
+    }
+    if (shown < 2 && upTo >= 2) events.push({ type: 'fact', fact: topic.deep, secret: !!topic.secret });
+    talk.revealed[topic.id] = Math.max(shown, upTo);
+    if (talk.revealed[topic.id] >= 2) talk.dodged = talk.dodged.filter((id) => id !== topic.id);
+  };
+
+  /** Пойманная на слове игрушка рассказывает секрет, как только начинает доверять. */
+  const confess = () => {
+    if (secret && talk.caught && talk.mood === 2 && (talk.revealed[secret.id] ?? 0) < 2) reveal(secret, 2);
+  };
+
+  const warm = (by: number) => {
     const from = talk.mood;
-    const next = clampMood(to);
-    if (next === from) return;
-    talk.mood = next;
-    events.push({ type: 'mood', from, to: next });
-    if (next === 0) events.push({ type: 'sulk' });
+    const to = Math.min(2, from + by) as Mood;
+    if (to === from) return;
+    talk.mood = to;
+    talk.warmed = true;
+    events.push({ type: 'mood', from, to });
+    confess();
+  };
+
+  /** Игрушка пробалтывается: подсказывает место или нрав соседа. */
+  const blab = (): boolean => {
+    const hint = toyCase.hints[talk.hints];
+    if (!hint) return false;
+    talk.hints += 1;
+    events.push({ type: 'hint', hint });
+    return true;
   };
 
   const learn = (card: CardId) => {
@@ -98,97 +124,113 @@ export function playTalk(
     if (temper.hate[card]) events.push({ type: 'learn', card, kind: 'hate', note: temper.hate[card]! });
   };
 
-  const reveal = (topicId: string, upTo: number) => {
-    const topic = toyCase.topics.find((t) => t.id === topicId)!;
-    const shown = talk.revealed[topicId] ?? 0;
-    if (shown < 1 && upTo >= 1) events.push({ type: 'fact', fact: topic.simple, secret: false });
-    if (shown < 2 && upTo >= 2) events.push({ type: 'fact', fact: topic.deep, secret: !!topic.secret });
-    talk.revealed[topicId] = Math.max(shown, upTo);
+  const dodge = (topic: Topic, need: Mood, catchOnly = false) => {
+    if (!talk.dodged.includes(topic.id)) talk.dodged.push(topic.id);
+    events.push({ type: 'dodge', topic: topic.id, text: topic.dodge ?? DEFAULT_DODGE, need, catchOnly });
   };
 
+  if (play.kind === 'catch') {
+    // «А вот и нет!»: слова игрушки и улика, которая с ними не сходится.
+    const right = !!secret && play.fact === secret.simple.id && !!secret.caughtBy?.includes(play.clue);
+    if (!right) {
+      events.push({ type: 'noeffect', reason: 'Нет, тут всё сходится.' });
+    } else {
+      talk.caught = true;
+      events.push({ type: 'caught', topic: secret.id, trusts: talk.mood === 2 });
+      confess();
+    }
+    return { talk, events };
+  }
+
   if (play.kind === 'clue') {
+    const topic = toyCase.topics.find((t) => t.id === play.topic)!;
     const clue = clues.find((c) => c.id === play.clue);
     const fits = !!clue?.fits.some((f) => f.toy === talk.toy && f.topic === play.topic);
-    if (fits) {
-      reveal(play.topic, 2);
-    } else {
+    if (topic.secret) {
+      // Про секрет игрушка отнекивается: просто показать улику мало, нужно поймать на слове.
+      reveal(topic, 1);
+      dodge(topic, 2, true);
+    } else if (!fits) {
       events.push({ type: 'miss' });
-      if (!talk.blanket) setMood(talk.mood - 1);
+    } else {
+      reveal(topic, 2);
     }
-    talk.blanket = false;
-    talk.last = 'clue';
     return { talk, events };
   }
 
   const card = play.card;
   switch (card) {
     case 'squint': {
-      const topicId = play.topic!;
-      const topic = toyCase.topics.find((t) => t.id === topicId)!;
-      const cost = squintCost(talk, toyCase, temper, topicId);
-      reveal(topicId, (talk.revealed[topicId] ?? 0) + 1);
-      if (topic.secret && !talk.sore.includes(topicId)) {
-        talk.sore.push(topicId);
-        events.push({ type: 'sore', topic: topicId });
+      const topic = toyCase.topics.find((t) => t.id === play.topic)!;
+      const shown = talk.revealed[topic.id] ?? 0;
+      if (topic.secret && shown >= 1) {
+        dodge(topic, 2, true);
+        break;
       }
-      if (temper.squintMin) learn('squint');
-      setMood(talk.mood - cost);
-      talk.blanket = false;
+      const need = needFor(topic, shown, temper);
+      if (talk.mood < need) {
+        if (shown === 0 && temper.hate.squint) learn('squint');
+        dodge(topic, need);
+        break;
+      }
+      reveal(topic, shown + 1);
+      if (topic.favorite && !talk.fav.includes(topic.id)) {
+        // О любимом игрушка говорит охотно — и оттаивает, если за эту беседу ещё не оттаивала.
+        talk.fav.push(topic.id);
+        events.push({ type: 'fav', topic: topic.id });
+        if (!talk.warmed) warm(1);
+      }
       break;
     }
     case 'lens': {
-      const topicId = play.topic!;
-      const topic = toyCase.topics.find((t) => t.id === topicId)!;
-      talk.lensed[topicId] = !!topic.secret;
-      events.push({ type: 'lens', topic: topicId, hasSecret: !!topic.secret });
+      const topic = toyCase.topics.find((t) => t.id === play.topic)!;
       learn('lens');
-      if (!talk.blanket || (temper.mood.lens ?? 0) > 0) setMood(talk.mood + (temper.mood.lens ?? BASE_MOOD.lens));
-      talk.blanket = false;
+      if (temper.hate.lens) break;
+      talk.lensed[topic.id] = !!topic.secret;
+      events.push({ type: 'lens', topic: topic.id, hasSecret: !!topic.secret });
+      if (temper.love.lens && !talk.warmed) warm(1);
       break;
     }
-    case 'tea': {
-      if (talk.last === 'tea') {
-        events.push({ type: 'noeffect', reason: 'Чашка и так полная.' });
+    case 'gotcha':
+      // Карта играется вместе с репликой и уликой — как ход «catch».
+      events.push({ type: 'noeffect', reason: 'Выберите слова и улику.' });
+      talk.left = prev.left;
+      break;
+    case 'whistle':
+      // Подарок Полковника: беседа продолжается.
+      talk.left += 3;
+      events.push({ type: 'bonus', text: 'Свисток! Беседа продолжается: +2 хода.' });
+      break;
+    default: {
+      // Мамины карты и подарки: каждая действует один раз за подход.
+      if (talk.used.includes(card)) {
+        events.push({ type: 'noeffect', reason: SECOND_TIME[card] ?? 'Второй раз за беседу не действует.' });
         break;
       }
-      const delta = temper.mood.tea ?? BASE_MOOD.tea;
-      learn('tea');
-      if (delta === 0) events.push({ type: 'noeffect', reason: temper.hate.tea ?? 'Не помогло.' });
-      setMood(talk.mood + delta);
-      break;
-    }
-    case 'joke': {
-      learn('joke');
-      setMood(talk.mood + (temper.mood.joke ?? BASE_MOOD.joke));
-      if (talk.mood === 2 && !talk.gossipGiven) {
-        talk.gossipGiven = true;
-        events.push({ type: 'gossip', text: toyCase.gossip });
-      }
-      break;
-    }
-    case 'blanket': {
-      learn('blanket');
-      if (temper.blanketUseless) {
-        events.push({ type: 'noeffect', reason: temper.hate.blanket ?? 'Не помогло.' });
+      talk.used.push(card);
+      learn(card);
+      if (temper.hate[card]) break;
+      if (card === 'carrot') {
+        // Подарок Одноуха: игрушка пробалтывается сразу.
+        if (!blab()) events.push({ type: 'noeffect', reason: 'Хрустит. Нового ничего.' });
         break;
       }
-      talk.blanket = true;
-      events.push({ type: 'blanket' });
-      setMood(talk.mood + (temper.mood.blanket ?? BASE_MOOD.blanket));
-      break;
-    }
-    case 'cookie': {
-      learn('cookie');
-      setMood(temper.cookieMax ? 2 : talk.mood + (temper.mood.cookie ?? BASE_MOOD.cookie));
-      break;
+      // За одну беседу игрушка оттаивает на ступень; от любимой карты и от Печенья — доверяет сразу;
+      // Комплимент действует, даже если за беседу уже оттаивала.
+      if (talk.mood < 2 && (temper.love[card] || card === 'cookie')) warm(2);
+      else if (talk.mood < 2 && (!talk.warmed || card === 'compliment')) warm(1);
+      // Оттаивать больше некуда — карта не пропадает: игрушка пробалтывается.
+      else if (!blab()) events.push({ type: 'noeffect', reason: 'Улыбается. Нового ничего.' });
     }
   }
-  talk.last = card;
   return { talk, events };
 }
 
-/** Мама всегда может развеселить надувшуюся игрушку: застрять нельзя. */
-export function momHelps(prev: TalkState): PlayResult {
-  if (prev.mood !== 0) return { talk: prev, events: [] };
-  return { talk: { ...prev, mood: 1, last: null }, events: [{ type: 'mood', from: 0, to: 1 }] };
-}
+const SECOND_TIME: Partial<Record<CardId, string>> = {
+  tea: 'Чашка и так полная.',
+  joke: 'Эту шутку уже слышали.',
+  blanket: 'Плед уже на месте.',
+  cookie: 'Печенье ещё не доедено.',
+  compliment: 'Второй комплимент подряд — уже лесть.',
+  carrot: 'Морковка ещё хрустит.',
+};

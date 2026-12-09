@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CASE1 } from '../data/case1';
-import { TEMPERS } from '../data/toys';
-import { accuse, giftGiver, inspect, knownFacts, leaveTalk, newCase, skipInspect, skipTalk, talkMove } from './case';
+import { GIFTS, TEMPERS } from '../data/toys';
+import { accuse, canVisit, giftGiver, giftOffers, HAND_SIZE, inspect, knownFacts, leaveTalk, newCase, openTalk, skipInspect, skipTalk, talkMove } from './case';
 
 describe('дело «Пропавший пирог»: данные согласованы', () => {
   it('у дела два варианта с разными виновными', () => {
@@ -16,6 +16,40 @@ describe('дело «Пропавший пирог»: данные соглас�
 
       it('у каждой игрушки ровно одна тема с секретом', () => {
         for (const t of v.toys) expect(t.topics.filter((tp) => tp.secret)).toHaveLength(1);
+      });
+
+      it('у каждой игрушки ровно одна любимая тема, и это не тема с секретом', () => {
+        for (const t of v.toys) {
+          const fav = t.topics.filter((tp) => tp.favorite);
+          expect(fav).toHaveLength(1);
+          expect(fav[0].secret).toBeFalsy();
+        }
+      });
+
+      it('у темы с секретом есть своя реплика-увёртка', () => {
+        for (const t of v.toys) expect(t.topics.find((tp) => tp.secret)!.dodge).toBeTruthy();
+      });
+
+      it('в начале открыты два места, остальные можно открыть разговорами — каждое хотя бы у двух игрушек или темой', () => {
+        expect(v.spots.filter((s) => s.open).map((s) => s.id)).toEqual(['box', 'window']);
+        for (const s of v.spots.filter((sp) => !sp.open)) {
+          const byHint = v.toys.filter((t) => t.hints.some((h) => h.spot === s.id)).length;
+          const byTopic = v.toys.filter((t) => t.topics.some((tp) => tp.lead === s.id)).length;
+          expect(byHint + byTopic, s.id).toBeGreaterThanOrEqual(2);
+        }
+      });
+
+      it('подсказки ссылаются на существующие места и на настоящий нрав', () => {
+        for (const t of v.toys) {
+          expect(t.hints.length).toBeGreaterThanOrEqual(3);
+          for (const h of t.hints) {
+            if (h.spot) expect(v.spots.some((s) => s.id === h.spot), h.text).toBe(true);
+            if (h.mark) {
+              expect(h.mark.toy).not.toBe(t.toy);
+              expect(TEMPERS[h.mark.toy][h.mark.kind][h.mark.card], h.text).toBeTruthy();
+            }
+          }
+        }
       });
 
       it('идентификаторы фактов не повторяются', () => {
@@ -49,14 +83,6 @@ describe('дело «Пропавший пирог»: данные соглас�
           expect(clue.fits.some((f) => f.toy === v.culprit)).toBe(true);
         }
       });
-
-      it('секрет каждой игрушки можно открыть уликой, никого не обидев', () => {
-        for (const t of v.toys) {
-          const secret = t.topics.find((tp) => tp.secret)!;
-          const hasClue = v.clues.some((c) => c.fits.some((f) => f.toy === t.toy && f.topic === secret.id));
-          expect(hasClue, `${t.toy}: нет улики к секрету`).toBe(true);
-        }
-      });
     });
   }
 
@@ -77,46 +103,87 @@ describe('ход дела', () => {
     expect(skipInspect(newCase(CASE1, 'A', 1), v).found).toEqual(['pecked', 'crumbs']);
   });
 
+  it('закрытое место осмотреть нельзя, пока о нём не проболтались', () => {
+    let s = newCase(CASE1, 'A', 1);
+    expect(inspect(s, v, 'colonel-seat')).toBe(s);
+    s = openTalk(s, 'oneear', ['squint']);
+    s = talkMove(s, v, TEMPERS, 'oneear', { kind: 'hand', index: 0, topic: 'ticket' }).state;
+    expect(s.spotsOpen).toContain('oneear-seat');
+    expect(inspect(s, v, 'oneear-seat').found).toEqual(['pocket']);
+  });
+
   it('всё можно пропустить и всё равно раскрыть дело', () => {
     let s = skipInspect(newCase(CASE1, 'A', 1), v);
     for (const t of v.toys) s = skipTalk(s, v, t.toy);
     expect(knownFacts(s, v)).toHaveLength(12);
-    const res = accuse(s, v, v.culprit);
-    expect(res.verdict).toBe('solved');
+    expect(accuse(s, v, v.culprit).verdict).toBe('solved');
   });
 
-  it('ошибочное обвинение не проигрыш: минус сердечко и новая попытка', () => {
+  it('ошибочное обвинение ничего не отнимает', () => {
     const s = newCase(CASE1, 'A', 1);
     const wrong = accuse(s, v, 'oneear');
     expect(wrong.verdict).toBe('wrong');
-    expect(wrong.state.trust.oneear).toBe(1);
+    expect(wrong.state.trust).toEqual(s.trust);
     const right = accuse(wrong.state, v, 'tuk', 'tuk.sweets.d', 'crumbs');
     expect(right.verdict).toBe('brilliant');
     expect(right.state.solved).toEqual({ brilliant: true, tries: 2 });
   });
 
-  it('карта из руки уходит в сброс, рука остаётся из четырёх карт', () => {
-    const s = newCase(CASE1, 'A', 7);
-    const teaIndex = s.deck.hand.indexOf('tea');
-    const index = teaIndex >= 0 ? teaIndex : s.deck.hand.indexOf('joke');
-    expect(index).toBeGreaterThanOrEqual(0);
-    const res = talkMove(s, v, TEMPERS, 'oneear', { kind: 'hand', index });
-    expect(res.state.deck.hand).toHaveLength(4);
-    expect(res.state.deck.discard).toHaveLength(1);
+  it('на каждый подход сдаётся новая рука; сыгранная карта из неё уходит', () => {
+    let s = openTalk(newCase(CASE1, 'A', 7), 'oneear', ['tea', 'squint']);
+    expect(s.hand).toHaveLength(HAND_SIZE);
+    expect(s.hand.slice(0, 2)).toEqual(['tea', 'squint']);
+    s = talkMove(s, v, TEMPERS, 'oneear', { kind: 'hand', index: 0 }).state;
+    expect(s.hand).toHaveLength(HAND_SIZE - 1);
+    expect(s.talks.oneear!.left).toBe(HAND_SIZE - 1);
   });
 
-  it('надувшаяся игрушка теряет сердечко, разболтавшаяся — получает, но один раз', () => {
-    let s = newCase(CASE1, 'A', 1);
-    s = { ...s, deck: { ...s.deck, hand: ['squint', 'tea', 'joke', 'tea'] } };
-    let r = talkMove(s, v, TEMPERS, 'oneear', { kind: 'hand', index: 0, topic: 'window' });
-    expect(r.state.trust.oneear).toBe(1);
-    s = { ...r.state, deck: { ...r.state.deck, hand: ['tea', 'joke', 'tea', 'lens'] } };
-    r = talkMove(s, v, TEMPERS, 'oneear', { kind: 'hand', index: 0 });
-    s = { ...r.state, deck: { ...r.state.deck, hand: ['joke', 'tea', 'lens', 'tea'] } };
-    r = talkMove(s, v, TEMPERS, 'oneear', { kind: 'hand', index: 0 });
-    const left = leaveTalk(r.state, 'oneear');
-    expect(left.trust.oneear).toBe(2);
-    expect(leaveTalk(left, 'oneear').trust.oneear).toBe(2);
+  it('за подход — не больше четырёх ходов, улики тоже считаются', () => {
+    let s = inspect(newCase(CASE1, 'A', 7), v, 'box');
+    s = openTalk(s, 'oneear');
+    for (let i = 0; i < 6; i++) s = talkMove(s, v, TEMPERS, 'oneear', { kind: 'clue', clue: 'pecked', topic: 'pie' }).state;
+    expect(s.talks.oneear!.left).toBe(0);
+    expect(s.hand).toHaveLength(HAND_SIZE);
+  });
+
+  it('после разговора игрушка отдыхает, пока сыщик не заглянет к кому-то ещё', () => {
+    let s = openTalk(newCase(CASE1, 'A', 7), 'oneear', ['tea']);
+    s = talkMove(s, v, TEMPERS, 'oneear', { kind: 'hand', index: 0 }).state;
+    s = leaveTalk(s, 'oneear');
+    expect(canVisit(s, 'oneear')).toBe(false);
+    expect(canVisit(s, 'tuk')).toBe(true);
+    expect(openTalk(s, 'oneear')).toBe(s);
+    s = openTalk(s, 'tuk', ['tea']);
+    expect(canVisit(s, 'oneear')).toBe(true);
+  });
+
+  it('осмотр тоже даёт игрушке отдохнуть; подход без ходов не считается', () => {
+    let s = openTalk(newCase(CASE1, 'A', 7), 'oneear', ['tea']);
+    expect(canVisit(leaveTalk(s, 'oneear'), 'oneear')).toBe(true);
+    s = leaveTalk(talkMove(s, v, TEMPERS, 'oneear', { kind: 'hand', index: 0 }).state, 'oneear');
+    expect(canVisit(inspect(s, v, 'box'), 'oneear')).toBe(true);
+  });
+
+  it('сердечки только прибавляются: за доверие и за секрет', () => {
+    let s = openTalk({ ...newCase(CASE1, 'A', 7), found: ['pocket'] }, 'oneear', ['blanket', 'squint', 'gotcha']);
+    expect(s.trust.oneear).toBe(1);
+    s = talkMove(s, v, TEMPERS, 'oneear', { kind: 'hand', index: 0 }).state;
+    expect(s.trust.oneear).toBe(2);
+    s = talkMove(s, v, TEMPERS, 'oneear', { kind: 'hand', index: 0, topic: 'ticket' }).state;
+    expect(s.hand[0]).toBe('gotcha');
+    // Саму по себе карту сыграть нельзя — только вместе со словами и уликой.
+    expect(talkMove(s, v, TEMPERS, 'oneear', { kind: 'hand', index: 0 }).state).toBe(s);
+    s = talkMove(s, v, TEMPERS, 'oneear', { kind: 'catch', index: 0, fact: 'oneear.ticket.s', clue: 'pocket' }).state;
+    expect(s.hand).not.toContain('gotcha');
+    expect(s.trust.oneear).toBe(3);
+  });
+
+  it('в подарок предлагаются только новые карты — от самых доверяющих, не больше двух', () => {
+    const s = { ...newCase(CASE1, 'A', 1), trust: { fufu: 3, colonel: 2, tuk: 2, oneear: 1 } };
+    expect(giftOffers(s, v, GIFTS, CASE1.startDeck).map((o) => o.card)).toEqual(['compliment', 'whistle']);
+    expect(giftOffers(s, v, GIFTS, [...CASE1.startDeck, 'compliment']).map((o) => o.card)).toEqual(['whistle', 'cookie']);
+    expect(giftOffers(s, v, GIFTS, ['compliment', 'whistle', 'cookie', 'carrot'])).toEqual([]);
+    for (const card of Object.values(GIFTS)) expect(CASE1.startDeck).not.toContain(card);
   });
 
   it('подарок оставляет игрушка с наибольшим доверием', () => {
